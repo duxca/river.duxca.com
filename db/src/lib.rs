@@ -1,3 +1,4 @@
+pub mod river_line_ways;
 pub mod river_tracks;
 pub mod river_waypoints;
 pub mod rivers;

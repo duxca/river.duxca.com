@@ -301,13 +301,13 @@ async fn map_layers_and_mobile_layout_work_after_login() -> Result<()> {
     Ok(())
 }
 
-async fn wait_for_river_lines(client: &Client, visible: bool) -> Result<()> {
+async fn wait_for_river_lines(client: &Client, stroke: &str, visible: bool) -> Result<()> {
     let mut count = 0;
     for _ in 0..40 {
         count = client
             .execute(
-                "return document.querySelectorAll('.leaflet-container path[stroke=\"#2563eb\"]').length",
-                vec![],
+                "return document.querySelectorAll(`.leaflet-container path[stroke=\"${arguments[0]}\"]`).length",
+                vec![stroke.into()],
             )
             .await?
             .as_u64()
@@ -317,7 +317,7 @@ async fn wait_for_river_lines(client: &Client, visible: bool) -> Result<()> {
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    anyhow::bail!("river lines visible={visible} expected, found {count} paths");
+    anyhow::bail!("river lines {stroke} visible={visible} expected, found {count} paths");
 }
 
 #[tokio::test]
@@ -327,14 +327,37 @@ async fn river_lines_render_and_toggle_after_login() -> Result<()> {
 
     login_with_fake_github(&client, &server_url).await?;
     client.goto(&format!("{server_url}/app")).await?;
-    wait_for_river_lines(&client, true).await?;
+    wait_for_river_lines(&client, "#2563eb", true).await?;
 
     client
         .find(Locator::XPath("//label[span='河川ライン']/input"))
         .await?
         .click()
         .await?;
-    wait_for_river_lines(&client, false).await?;
+    wait_for_river_lines(&client, "#2563eb", false).await?;
+
+    client.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_river_lines_render_and_toggle_after_login() -> Result<()> {
+    let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
+    let client = new_client().await?;
+
+    login_with_fake_github(&client, &server_url).await?;
+    client.goto(&format!("{server_url}/app")).await?;
+    // The map only mounts after hydration, so the toggle is live from here on.
+    client
+        .wait()
+        .for_element(Locator::Css(".leaflet-container"))
+        .await?;
+    let toggle = Locator::XPath("//label[span='全河川']/input");
+    client.find(toggle).await?.click().await?;
+    wait_for_river_lines(&client, "#0e7490", true).await?;
+
+    client.find(toggle).await?.click().await?;
+    wait_for_river_lines(&client, "#0e7490", false).await?;
 
     client.close().await?;
     Ok(())
