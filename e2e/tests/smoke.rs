@@ -301,6 +301,45 @@ async fn map_layers_and_mobile_layout_work_after_login() -> Result<()> {
     Ok(())
 }
 
+async fn wait_for_river_lines(client: &Client, visible: bool) -> Result<()> {
+    let mut count = 0;
+    for _ in 0..40 {
+        count = client
+            .execute(
+                "return document.querySelectorAll('.leaflet-container path[stroke=\"#2563eb\"]').length",
+                vec![],
+            )
+            .await?
+            .as_u64()
+            .unwrap_or_default();
+        if (count > 0) == visible {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    anyhow::bail!("river lines visible={visible} expected, found {count} paths");
+}
+
+#[tokio::test]
+async fn river_lines_render_and_toggle_after_login() -> Result<()> {
+    let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
+    let client = new_client().await?;
+
+    login_with_fake_github(&client, &server_url).await?;
+    client.goto(&format!("{server_url}/app")).await?;
+    wait_for_river_lines(&client, true).await?;
+
+    client
+        .find(Locator::XPath("//label[span='河川ライン']/input"))
+        .await?
+        .click()
+        .await?;
+    wait_for_river_lines(&client, false).await?;
+
+    client.close().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn leptos_app_loads_browser_bundle() -> Result<()> {
     let frontend_url = env_url("FRONTEND_URL", "http://127.0.0.1:18080/app");

@@ -143,6 +143,7 @@ pub fn MapPage() -> impl IntoView {
     let map_layer = RwSignal::new(MapLayer::Gsi);
     let show_waypoints = RwSignal::new(true);
     let show_tracks = RwSignal::new(true);
+    let show_river_lines = RwSignal::new(true);
     let map_ready = RwSignal::new(false);
     let selected_river_id = RwSignal::new(None::<i64>);
     let editing = RwSignal::new(false);
@@ -335,6 +336,7 @@ pub fn MapPage() -> impl IntoView {
                     map_layer
                     show_waypoints
                     show_tracks
+                    show_river_lines
                 />
             </header>
             <div class="map-workspace">
@@ -347,6 +349,7 @@ pub fn MapPage() -> impl IntoView {
                         map_layer
                         show_waypoints
                         show_tracks
+                        show_river_lines
                         editing
                         draft_track
                         waypoint_editing
@@ -518,6 +521,7 @@ fn RiverControls(
     map_layer: RwSignal<MapLayer>,
     show_waypoints: RwSignal<bool>,
     show_tracks: RwSignal<bool>,
+    show_river_lines: RwSignal<bool>,
 ) -> impl IntoView {
     view! {
         <div class="map-controls">
@@ -551,6 +555,14 @@ fn RiverControls(
                 />
                 <span>"道程"</span>
             </label>
+            <label class="map-toggle">
+                <input
+                    type="checkbox"
+                    checked=move || show_river_lines.get()
+                    on:change=move |ev| show_river_lines.set(event_target_checked(&ev))
+                />
+                <span>"河川ライン"</span>
+            </label>
             <Suspense fallback=|| view! { <span class="river-count">"読み込み中..."</span> }>
                 {move || match map_data.get() {
                     Some(Ok(data)) => view! {
@@ -576,6 +588,7 @@ fn RiverMap(
     map_layer: RwSignal<MapLayer>,
     show_waypoints: RwSignal<bool>,
     show_tracks: RwSignal<bool>,
+    show_river_lines: RwSignal<bool>,
     editing: RwSignal<bool>,
     draft_track: RwSignal<Vec<Position>>,
     waypoint_editing: RwSignal<bool>,
@@ -629,6 +642,7 @@ fn RiverMap(
                                 />
                             }
                         }}
+                        <RiverLines show=show_river_lines/>
                         <MapOverlays
                             data=data
                             show_waypoints
@@ -762,4 +776,76 @@ fn MapOverlays(
         <div class="map-crosshair" aria-hidden="true"></div>
     }
     .into_any()
+}
+
+// One native L.geoJSON layer for all ways; per-way Leptos components would be thousands of nodes.
+#[component]
+fn RiverLines(show: RwSignal<bool>) -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    {
+        let map_context = use_leaflet_context().expect("map context");
+        // ponytail: refetched whenever MapContainer remounts (after a post); lift to MapPage if that hurts.
+        let lines = LocalResource::new(load_river_lines);
+        Effect::new(move |_| {
+            let (Some(map), Some(Some(layer))) = (map_context.map(), lines.get()) else {
+                return;
+            };
+            if show.get() {
+                layer.add_to(&map);
+            } else {
+                layer.remove_from(&map);
+            }
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = show;
+}
+
+#[cfg(feature = "hydrate")]
+async fn load_river_lines() -> Option<leptos_leaflet::leaflet::GeoJson> {
+    use leptos::__reexports::wasm_bindgen_futures::JsFuture;
+    use leptos::wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+    let response: leptos::web_sys::Response =
+        JsFuture::from(window().fetch_with_str("/river-lines.geojson"))
+            .await
+            .ok()?
+            .dyn_into()
+            .ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let data = JsFuture::from(response.json().ok()?).await.ok()?;
+    let options = js_sys::JSON::parse(
+        r##"{
+            "style": {"color": "#2563eb", "weight": 2, "opacity": 0.6},
+            "attribution": "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors"
+        }"##,
+    )
+    .ok()?;
+    // leaflet 0.5 exports the GeoJson type but not the L.geoJSON factory.
+    let leaflet = js_sys::Reflect::get(&js_sys::global(), &"L".into()).ok()?;
+    let geo_json: js_sys::Function = js_sys::Reflect::get(&leaflet, &"geoJSON".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let layer: leptos_leaflet::leaflet::GeoJson = geo_json
+        .call2(&leaflet, &data, &options)
+        .ok()?
+        .unchecked_into();
+
+    let popup = Closure::<dyn Fn(JsValue) -> JsValue>::new(|feature_layer: JsValue| {
+        let name = ["feature", "properties", "name"]
+            .into_iter()
+            .try_fold(feature_layer, |value, key| {
+                js_sys::Reflect::get(&value, &key.into()).ok()
+            })
+            .and_then(|name| name.as_string())
+            .unwrap_or_default();
+        let content = document().create_element("strong").expect("strong element");
+        content.set_text_content(Some(&name));
+        content.into()
+    });
+    layer.bind_popup_with_options(&popup.into_js_value(), &JsValue::UNDEFINED);
+    Some(layer)
 }

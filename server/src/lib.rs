@@ -129,8 +129,8 @@ pub async fn create_app(
     };
 
     let backend = web::login::Backend::new(pool.clone(), backend_settings);
-    let app_pkg_dir =
-        std::path::PathBuf::from(&*leptos_options.site_root).join(&*leptos_options.site_pkg_dir);
+    let site_root = std::path::PathBuf::from(&*leptos_options.site_root);
+    let app_pkg_dir = site_root.join(&*leptos_options.site_pkg_dir);
     let web_state = crate::web::State::new(config.clone(), pool, leptos_options.clone())?;
     let app_routes = leptos_axum::generate_route_list_with_exclusions(
         app::App,
@@ -168,6 +168,10 @@ pub async fn create_app(
         )
         .leptos_routes_with_handler(app_routes, crate::web::app::app_shell)
         .nest_service("/app/pkg", tower_http::services::ServeDir::new(app_pkg_dir))
+        .route_service(
+            "/river-lines.geojson",
+            tower_http::services::ServeFile::new(site_root.join("river-lines.geojson")),
+        )
         .layer(tower_http::cors::CorsLayer::very_permissive())
         .route("/admin", axum::routing::get(crate::web::admin::admin))
         .route(

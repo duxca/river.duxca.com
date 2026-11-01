@@ -4,6 +4,7 @@ name = "app"
 version = "0.1.0"
 
 [dependencies]
+js-sys = "0.3"
 leptos = { workspace = true, default-features = false }
 leptos-leaflet = { version = "0.10.2", default-features = false }
 leptos_axum = { workspace = true, optional = true }
