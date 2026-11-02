@@ -7,7 +7,7 @@ pub struct Bbox {
     zoom: f64,
 }
 
-/// GeoJSON of every OSM river way in the bbox. Lookup failures answer an empty collection.
+/// GeoJSON of the OSM river ways in the bbox shown at `zoom`. Lookup failures answer an empty collection.
 pub async fn bbox(
     axum::extract::State(st): axum::extract::State<crate::web::State>,
     axum::extract::Query(q): axum::extract::Query<Bbox>,
@@ -20,16 +20,12 @@ pub async fn bbox(
     {
         return Err((axum::http::StatusCode::BAD_REQUEST, "invalid bbox"));
     }
-    let ways = if q.zoom < 7.0 {
-        Vec::new()
-    } else {
-        db::river_line_ways::list_in_bbox(&st.db, q.west, q.south, q.east, q.north, q.zoom >= 11.0)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!(error = ?e, "river line bbox lookup failed");
-                Vec::new()
-            })
-    };
+    let ways = db::river_line_ways::list_in_bbox(&st.db, q.west, q.south, q.east, q.north, q.zoom)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = ?e, "river line bbox lookup failed");
+            Vec::new()
+        });
     let features: Vec<_> = ways
         .into_iter()
         .filter_map(|(name, coordinates)| {
