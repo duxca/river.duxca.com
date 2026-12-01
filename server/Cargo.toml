@@ -16,7 +16,6 @@ axum = "0.8"
 axum-extra = { version = "0.12.6", features = ["cookie", "form", "query", "file-stream", "attachment"] }
 axum-jrpc = "0.9.0"
 axum-login = "0.18.0"
-chrono = { version = "0.4", features = ["serde"] }
 csv = "1.3.0"
 db = { path = "../db" }
 dotenvy = "0.15"
