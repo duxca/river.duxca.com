@@ -21,13 +21,11 @@ pub async fn list_river_lines_in_bbox(
     {
         return Ok(Err(model::api::ErrorKind::InvalidRequest));
     }
-    // Lookup failures answer an empty collection, like the old HTTP endpoint did.
+    // Lookup failures propagate as errors: answering an empty collection would
+    // make the client erase the layer it is currently showing.
     let ways = db::river_line_ways::list_in_bbox(pool, west, south, east, north, zoom)
         .await
-        .unwrap_or_else(|e| {
-            tracing::error!(error = ?e, "river line bbox lookup failed");
-            Vec::new()
-        });
+        .inspect_err(|e| tracing::error!(error = ?e, "river line bbox lookup failed"))?;
     let features: Vec<_> = ways
         .into_iter()
         .filter_map(|(name, coordinates)| {
