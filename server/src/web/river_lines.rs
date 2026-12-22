@@ -8,10 +8,15 @@ pub struct Bbox {
 }
 
 /// GeoJSON of the OSM river ways in the bbox shown at `zoom`. Lookup failures answer an empty collection.
+/// Login is required: the response size is unbounded, so anonymous access would be a DoS vector (H-1).
 pub async fn bbox(
+    auth_session: axum_login::AuthSession<crate::web::login::Backend>,
     axum::extract::State(st): axum::extract::State<crate::web::State>,
     axum::extract::Query(q): axum::extract::Query<Bbox>,
 ) -> Result<axum::Json<serde_json::Value>, (axum::http::StatusCode, &'static str)> {
+    if auth_session.user.is_none() {
+        return Err((axum::http::StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
     if ![q.west, q.south, q.east, q.north, q.zoom]
         .iter()
         .all(|v| v.is_finite())
