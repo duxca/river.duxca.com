@@ -25,7 +25,11 @@ pub async fn list_river_lines_in_bbox(
     // make the client erase the layer it is currently showing.
     let ways = db::river_line_ways::list_in_bbox(pool, west, south, east, north, zoom)
         .await
-        .inspect_err(|e| tracing::error!(error = ?e, "river line bbox lookup failed"))?;
+        .map_err(|e| {
+            // Lookup details stay in the log; the client gets a generic message.
+            tracing::error!(error = ?e, "river line bbox lookup failed");
+            anyhow::anyhow!("river line lookup failed")
+        })?;
     let features: Vec<_> = ways
         .into_iter()
         .filter_map(|(name, coordinates)| {

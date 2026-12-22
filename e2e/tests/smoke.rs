@@ -340,16 +340,23 @@ async fn river_lines_render_and_toggle_after_login() -> Result<()> {
     Ok(())
 }
 
-/// Clicks exactly on a rendered river path with the given stroke color.
-/// elementFromPoint applies the same hit testing as a real click: while the
-/// paths are click-through (editing), the click lands on the map; otherwise it
-/// lands on the path itself. Returns false when no path point is on screen.
-async fn click_on_river_path(client: &Client, stroke: &str) -> Result<bool> {
-    let clicked = client
+/// Clicks rendered paths (given stroke) until one opens a popup with text,
+/// proving that path has a popup to lose during editing, and remembers the
+/// path element for later clicks. Returns the popup's text, or "" if none.
+/// The proof must go through the element, not stored coordinates: opening a
+/// popup auto-pans the map, which invalidates earlier screen positions.
+async fn stash_popup_path(client: &Client, stroke: &str) -> Result<String> {
+    let text = client
         .execute(
             r#"const container = document.querySelector('.leaflet-container');
                const bounds = container.getBoundingClientRect();
                const paths = document.querySelectorAll('.leaflet-container path[stroke="' + arguments[0] + '"]');
+               const fire = (target, x, y) => {
+                   const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+                   target.dispatchEvent(new MouseEvent('mousedown', init));
+                   target.dispatchEvent(new MouseEvent('mouseup', init));
+                   target.dispatchEvent(new MouseEvent('click', init));
+               };
                for (const path of paths) {
                    const ctm = path.getScreenCTM();
                    if (!ctm) continue;
@@ -360,16 +367,56 @@ async fn click_on_river_path(client: &Client, stroke: &str) -> Result<bool> {
                        const y = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
                        if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) continue;
                        const target = document.elementFromPoint(x, y);
-                       if (!target) continue;
-                       const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
-                       target.dispatchEvent(new MouseEvent('mousedown', init));
-                       target.dispatchEvent(new MouseEvent('mouseup', init));
-                       target.dispatchEvent(new MouseEvent('click', init));
-                       return true;
+                       if (target !== path) continue;
+                       fire(target, x, y);
+                       const content = document.querySelector('.leaflet-popup-content');
+                       const text = content ? content.textContent : '';
+                       if (text && text.trim()) {
+                           // Left open on purpose: the caller closes it in a
+                           // separate step and verifies it is gone. Closing it
+                           // inside this same script execution did not take.
+                           window.__riverProofPath = path;
+                           return text;
+                       }
+                       document.querySelector('.leaflet-popup-close-button')?.click();
+                       break;
                    }
                }
-               return false;"#,
+               return '';"#,
             vec![stroke.into()],
+        )
+        .await?;
+    Ok(text.as_str().unwrap_or_default().to_string())
+}
+
+/// Clicks a fresh on-screen point of the path remembered by stash_popup_path;
+/// the point is recomputed from the element, so map pans in between do not
+/// matter. Returns false when the element is gone (its layer was replaced).
+async fn click_stashed_path(client: &Client) -> Result<bool> {
+    let clicked = client
+        .execute(
+            r#"const path = window.__riverProofPath;
+               if (!path || !document.contains(path)) return false;
+               const container = document.querySelector('.leaflet-container');
+               const bounds = container.getBoundingClientRect();
+               const ctm = path.getScreenCTM();
+               if (!ctm) return false;
+               const total = path.getTotalLength();
+               for (let i = 0; i <= 40; i++) {
+                   const pt = path.getPointAtLength((total * i) / 40);
+                   const x = ctm.a * pt.x + ctm.c * pt.y + ctm.e;
+                   const y = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
+                   if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) continue;
+                   const target = document.elementFromPoint(x, y);
+                   if (!target) continue;
+                   const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+                   target.dispatchEvent(new MouseEvent('mousedown', init));
+                   target.dispatchEvent(new MouseEvent('mouseup', init));
+                   target.dispatchEvent(new MouseEvent('click', init));
+                   return true;
+               }
+               return false;"#,
+            vec![],
         )
         .await?;
     Ok(clicked.as_bool().unwrap_or(false))
@@ -385,6 +432,47 @@ async fn popup_count(client: &Client) -> Result<u64> {
     Ok(count.as_u64().unwrap_or_default())
 }
 
+async fn close_popup(client: &Client) -> Result<()> {
+    client
+        .execute(
+            "document.querySelector('.leaflet-popup-close-button')?.click(); return true;",
+            vec![],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn wait_for_popup(client: &Client, open: bool) -> Result<bool> {
+    for _ in 0..20 {
+        if (popup_count(client).await? > 0) == open {
+            return Ok(true);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Ok(false)
+}
+
+/// Closes the proof popup left open by stash_popup_path and verifies it is
+/// gone, so later clicks cannot land on the popup instead of the map.
+async fn close_proof_popup(client: &Client) -> Result<()> {
+    close_popup(client).await?;
+    assert!(
+        wait_for_popup(client, false).await?,
+        "the proof popup did not close"
+    );
+    Ok(())
+}
+
+async fn popup_text(client: &Client) -> Result<String> {
+    let text = client
+        .execute(
+            "const c = document.querySelector('.leaflet-popup-content'); return c ? c.textContent : '';",
+            vec![],
+        )
+        .await?;
+    Ok(text.as_str().unwrap_or_default().to_string())
+}
+
 #[tokio::test]
 async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
     let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
@@ -393,6 +481,9 @@ async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
     login_with_fake_github(&client, &server_url).await?;
     client.goto(&format!("{server_url}/app")).await?;
     wait_for_river_lines(&client, "#2563eb", true).await?;
+    let name = stash_popup_path(&client, "#2563eb").await?;
+    assert!(!name.is_empty(), "no river path with a popup found");
+    close_proof_popup(&client).await?;
 
     client
         .find(Locator::XPath("//button[normalize-space()='経路編集']"))
@@ -401,15 +492,16 @@ async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
         .await?;
     wait_for_body_text(&client, "編集モード").await?;
 
-    let clicked = click_on_river_path(&client, "#2563eb").await?;
-    assert!(clicked, "no visible river path to click");
-
-    wait_for_body_text(&client, "1 点").await?;
+    assert!(
+        click_stashed_path(&client).await?,
+        "the proven river path is gone"
+    );
     assert_eq!(
         popup_count(&client).await?,
         0,
         "a popup opened instead of adding a point"
     );
+    wait_for_body_text(&client, "1 点").await?;
 
     client.close().await?;
     Ok(())
@@ -423,6 +515,9 @@ async fn waypoint_click_on_river_line_and_popup_restoration() -> Result<()> {
     login_with_fake_github(&client, &server_url).await?;
     client.goto(&format!("{server_url}/app")).await?;
     wait_for_river_lines(&client, "#2563eb", true).await?;
+    let name = stash_popup_path(&client, "#2563eb").await?;
+    assert!(!name.is_empty(), "no river path with a popup found");
+    close_proof_popup(&client).await?;
 
     client
         .find(Locator::XPath("//button[normalize-space()='地点指定']"))
@@ -431,33 +526,42 @@ async fn waypoint_click_on_river_line_and_popup_restoration() -> Result<()> {
         .await?;
     wait_for_body_text(&client, "地点指定モード").await?;
 
-    let clicked = click_on_river_path(&client, "#2563eb").await?;
-    assert!(clicked, "no visible river path to click");
-    wait_for_body_text(&client, "地点:").await?;
+    assert!(
+        click_stashed_path(&client).await?,
+        "the proven river path is gone"
+    );
     assert_eq!(
         popup_count(&client).await?,
         0,
         "a popup opened instead of placing the waypoint"
     );
+    wait_for_body_text(&client, "地点:").await?;
 
-    // Leaving edit mode restores the popups on the same kind of click.
+    // Leaving edit mode restores the same river's popup on the same path.
+    // The click-through is lifted by a reactive effect, so retry the click
+    // until it lands on the path again instead of racing the effect.
     client
         .find(Locator::XPath("//button[normalize-space()='クリア']"))
         .await?
         .click()
         .await?;
-    let mut popup_opened = false;
+    let mut restored = false;
     for _ in 0..20 {
         if popup_count(&client).await? > 0 {
-            popup_opened = true;
+            restored = true;
             break;
         }
-        click_on_river_path(&client, "#2563eb").await?;
+        click_stashed_path(&client).await?;
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     assert!(
-        popup_opened,
+        restored,
         "river popup did not come back after editing ended"
+    );
+    assert_eq!(
+        popup_text(&client).await?,
+        name,
+        "a different popup came back after editing ended"
     );
 
     client.close().await?;
@@ -481,6 +585,9 @@ async fn editing_click_on_all_river_line_adds_draft_point() -> Result<()> {
         .click()
         .await?;
     wait_for_river_lines(&client, "#0e7490", true).await?;
+    let name = stash_popup_path(&client, "#0e7490").await?;
+    assert!(!name.is_empty(), "no all-rivers path with a popup found");
+    close_proof_popup(&client).await?;
 
     client
         .find(Locator::XPath("//button[normalize-space()='経路編集']"))
@@ -489,8 +596,17 @@ async fn editing_click_on_all_river_line_adds_draft_point() -> Result<()> {
         .await?;
     wait_for_body_text(&client, "編集モード").await?;
 
-    let clicked = click_on_river_path(&client, "#0e7490").await?;
-    assert!(clicked, "no visible all-rivers path to click");
+    if !click_stashed_path(&client).await? {
+        // The proof popup's auto-pan refreshed the layer and replaced the
+        // element; prove a fresh path on the current layer and click that.
+        let name = stash_popup_path(&client, "#0e7490").await?;
+        assert!(!name.is_empty(), "no all-rivers path with a popup found");
+        close_proof_popup(&client).await?;
+        assert!(
+            click_stashed_path(&client).await?,
+            "the proven river path is gone"
+        );
+    }
     wait_for_body_text(&client, "1 点").await?;
     assert_eq!(
         popup_count(&client).await?,
