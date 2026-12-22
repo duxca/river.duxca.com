@@ -619,24 +619,28 @@ async fn editing_click_on_all_river_line_adds_draft_point() -> Result<()> {
         wait_for_body_text(&client, "編集モード").await?;
 
         if click_stashed_path(&client, false).await? {
+            // A dispatched click is decisive: both assertions are mandatory
+            // for this attempt, so a swallowed click cannot be retried away.
             assert_eq!(
                 popup_count(&client).await?,
                 0,
                 "a popup opened instead of adding a point"
             );
-            if wait_for_body_state(&client, "1 点", true).await? {
-                point_added = true;
-                break;
-            }
+            wait_for_body_text(&client, "1 点").await?;
+            point_added = true;
+            break;
         }
-        // The element raced the layer replacement; leave editing mode and
-        // prove a fresh path on the current layer.
+        // No click was dispatched: the proven element raced the layer
+        // replacement. Leave editing mode and prove a fresh path.
         client
             .find(Locator::XPath("//button[normalize-space()='クリア']"))
             .await?
             .click()
             .await?;
-        wait_for_body_state(&client, "編集モード", false).await?;
+        assert!(
+            wait_for_body_state(&client, "編集モード", false).await?,
+            "editing mode did not end between attempts"
+        );
     }
     assert!(point_added, "no attempt managed to add a draft point");
 
