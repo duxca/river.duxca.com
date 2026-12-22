@@ -5,7 +5,6 @@ pub mod fake_facebook;
 #[cfg(feature = "local")]
 pub mod fake_github;
 pub mod login;
-pub mod river_lines;
 pub mod server_fn;
 
 #[derive(Clone)]

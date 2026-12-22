@@ -8,6 +8,7 @@ pub mod delete_river_waypoint;
 pub mod get_me;
 pub mod get_river;
 pub mod list_access_logs;
+pub mod list_river_lines_in_bbox;
 pub mod list_rivers;
 pub mod list_users;
 
@@ -28,6 +29,7 @@ pub enum Request {
     ListAccessLogs(crate::api::list_access_logs::Request),
     ListRivers(crate::api::list_rivers::Request),
     GetRiver(crate::api::get_river::Request),
+    ListRiverLinesInBbox(crate::api::list_river_lines_in_bbox::Request),
     CreateRiver(crate::api::create_river::Request),
     DeleteRiver(crate::api::delete_river::Request),
     CreateRiverWaypoint(crate::api::create_river_waypoint::Request),
@@ -54,6 +56,7 @@ pub enum Response {
     ListAccessLogs(crate::api::list_access_logs::Response),
     ListRivers(crate::api::list_rivers::Response),
     GetRiver(crate::api::get_river::Response),
+    ListRiverLinesInBbox(crate::api::list_river_lines_in_bbox::Response),
     CreateRiver(crate::api::create_river::Response),
     DeleteRiver(crate::api::delete_river::Response),
     CreateRiverWaypoint(crate::api::create_river_waypoint::Response),
@@ -100,6 +103,7 @@ impl Request {
                 crate::api::Request::ListAccessLogs(..) => false,
                 crate::api::Request::ListRivers(..) => true,
                 crate::api::Request::GetRiver(..) => true,
+                crate::api::Request::ListRiverLinesInBbox(..) => true,
                 crate::api::Request::CreateRiver(..) => false,
                 crate::api::Request::DeleteRiver(..) => false,
                 crate::api::Request::DeleteRiverWaypoint(..) => true,

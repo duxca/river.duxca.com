@@ -3619,6 +3619,7 @@ dependencies = [
  "http 1.6.0",
  "log",
  "model",
+ "serde_json",
  "sqlx",
  "tokio",
  "tracing",

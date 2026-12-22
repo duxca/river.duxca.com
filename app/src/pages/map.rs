@@ -1,6 +1,8 @@
 use leptos::prelude::*;
 use leptos_leaflet::prelude::*;
-use shared_api::{create_river_track, create_river_waypoint, get_river, list_rivers};
+use shared_api::{
+    create_river_track, create_river_waypoint, get_river, list_river_lines_in_bbox, list_rivers,
+};
 
 const DEFAULT_CENTER: Position = Position {
     lat: 35.362_222,
@@ -930,14 +932,16 @@ async fn load_all_river_lines(
 
     let bounds = map.get_bounds();
     let (south_west, north_east) = (bounds.get_south_west(), bounds.get_north_east());
-    let url = format!(
-        "/river-lines/bbox?west={}&south={}&east={}&north={}&zoom={}",
+    let resp = list_river_lines_in_bbox(
         south_west.lng(),
         south_west.lat(),
         north_east.lng(),
         north_east.lat(),
-        map.get_zoom()
-    );
+        map.get_zoom(),
+    )
+    .await
+    .ok()?;
+    let data = js_sys::JSON::parse(&resp.geo_json).ok()?;
     // Unnamed ways get no popup at all rather than an empty one.
     let popup = Closure::<dyn Fn(JsValue, JsValue)>::new(|feature: JsValue, way: JsValue| {
         let Some(name) = js_sys::Reflect::get(&feature, &"properties".into())
@@ -952,12 +956,11 @@ async fn load_all_river_lines(
         way.unchecked_into::<leptos_leaflet::leaflet::Layer>()
             .bind_popup_with_options(&content.into(), &JsValue::UNDEFINED);
     });
-    fetch_geo_json(
-        &url,
+    geo_json_layer(
+        &data,
         r##"{"color": "#0e7490", "weight": 1.5, "opacity": 0.5}"##,
         Some(popup.into_js_value()),
     )
-    .await
 }
 
 #[cfg(feature = "hydrate")]
@@ -978,6 +981,17 @@ async fn fetch_geo_json(
         return None;
     }
     let data = JsFuture::from(response.json().ok()?).await.ok()?;
+    geo_json_layer(&data, style, on_each_feature)
+}
+
+#[cfg(feature = "hydrate")]
+fn geo_json_layer(
+    data: &leptos::wasm_bindgen::JsValue,
+    style: &str,
+    on_each_feature: Option<leptos::wasm_bindgen::JsValue>,
+) -> Option<leptos_leaflet::leaflet::GeoJson> {
+    use leptos::wasm_bindgen::JsCast;
+
     let options = js_sys::Object::new();
     js_sys::Reflect::set(&options, &"style".into(), &js_sys::JSON::parse(style).ok()?).ok()?;
     js_sys::Reflect::set(&options, &"attribution".into(), &OSM_ATTRIBUTION.into()).ok()?;
@@ -992,7 +1006,7 @@ async fn fetch_geo_json(
         .ok()?;
     Some(
         geo_json
-            .call2(&leaflet, &data, &options)
+            .call2(&leaflet, data, &options)
             .ok()?
             .unchecked_into(),
     )

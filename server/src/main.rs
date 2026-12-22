@@ -27,7 +27,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 std::path::PathBuf::from("./data/all_rivers.db")
             }
         });
-    // 失敗しても起動は続ける。/river-lines/bbox は空を返す
+    // 失敗しても起動は続ける。その場合、全河川レイヤーは空になる
     match db::river_line_ways::seed_from_file(&pool, &seed_path).await {
         Ok(Some(count)) => {
             tracing::info!(count, path = %seed_path.display(), "seeded river_line_ways")

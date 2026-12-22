@@ -172,10 +172,6 @@ pub async fn create_app(
             "/river-lines.geojson",
             tower_http::services::ServeFile::new(site_root.join("river-lines.geojson")),
         )
-        .route(
-            "/river-lines/bbox",
-            axum::routing::get(crate::web::river_lines::bbox),
-        )
         .layer(tower_http::cors::CorsLayer::very_permissive())
         .route("/admin", axum::routing::get(crate::web::admin::admin))
         .route(
