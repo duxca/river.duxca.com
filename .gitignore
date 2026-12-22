@@ -53,3 +53,4 @@ terraform_cf/**/terraform.tfstate.backup
 terraform_cf/tfplan
 terraform_cf/.terraform/
 /db/litestream
+!/data/all_rivers.db

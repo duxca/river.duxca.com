@@ -17,6 +17,26 @@ async fn main() -> Result<(), anyhow::Error> {
     let config = envy::from_env::<server::Config>()?;
 
     let pool = db::connect(&config.database_url).await?;
+    let seed_path = std::env::var_os("RIVER_LINES_SEED_DB")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let bundled = std::path::PathBuf::from("/app/all_rivers.db");
+            if bundled.exists() {
+                bundled
+            } else {
+                std::path::PathBuf::from("./data/all_rivers.db")
+            }
+        });
+    // 失敗しても起動は続ける。その場合、全河川レイヤーは空になる
+    match db::river_line_ways::seed_from_file(&pool, &seed_path).await {
+        Ok(Some(count)) => {
+            tracing::info!(count, path = %seed_path.display(), "seeded river_line_ways")
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::error!(error = ?e, path = %seed_path.display(), "failed to seed river_line_ways")
+        }
+    }
     let session_store = server::session_store::SqliteStore::new(pool.clone());
     // セッションテーブルの作成
     session_store.migrate().await?;

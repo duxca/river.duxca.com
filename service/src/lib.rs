@@ -8,6 +8,7 @@ pub mod delete_river_waypoint;
 pub mod get_me;
 pub mod get_river;
 pub mod list_access_logs;
+pub mod list_river_lines_in_bbox;
 pub mod list_rivers;
 pub mod list_users;
 
@@ -42,6 +43,11 @@ pub async fn handler(
         model::api::Request::GetRiver(req) => {
             let res = crate::get_river::get_river(db, user, req).await?;
             Ok(res.into())
+        }
+        model::api::Request::ListRiverLinesInBbox(req) => {
+            let res =
+                crate::list_river_lines_in_bbox::list_river_lines_in_bbox(db, user, req).await?;
+            Ok(res.map_or_else(Into::into, Into::into))
         }
         model::api::Request::CreateRiver(req) => {
             let res = crate::create_river::create_river(db, user, req).await?;

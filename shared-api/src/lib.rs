@@ -77,6 +77,24 @@ pub async fn get_river(river_id: i64) -> Result<model::api::get_river::Response,
     call_api(model::api::get_river::Request { river_id }).await
 }
 
+#[server(prefix = "/api", endpoint = "list_river_lines_in_bbox", input = leptos::server_fn::codec::Json)]
+pub async fn list_river_lines_in_bbox(
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    zoom: f64,
+) -> Result<model::api::list_river_lines_in_bbox::Response, ServerFnError> {
+    call_api(model::api::list_river_lines_in_bbox::Request {
+        west,
+        south,
+        east,
+        north,
+        zoom,
+    })
+    .await
+}
+
 #[server(prefix = "/api", endpoint = "create_river", input = leptos::server_fn::codec::Json)]
 pub async fn create_river(
     name: String,

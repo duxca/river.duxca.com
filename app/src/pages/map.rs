@@ -1,6 +1,8 @@
 use leptos::prelude::*;
 use leptos_leaflet::prelude::*;
-use shared_api::{create_river_track, create_river_waypoint, get_river, list_rivers};
+use shared_api::{
+    create_river_track, create_river_waypoint, get_river, list_river_lines_in_bbox, list_rivers,
+};
 
 const DEFAULT_CENTER: Position = Position {
     lat: 35.362_222,
@@ -143,6 +145,8 @@ pub fn MapPage() -> impl IntoView {
     let map_layer = RwSignal::new(MapLayer::Gsi);
     let show_waypoints = RwSignal::new(true);
     let show_tracks = RwSignal::new(true);
+    let show_river_lines = RwSignal::new(true);
+    let show_all_river_lines = RwSignal::new(false);
     let map_ready = RwSignal::new(false);
     let selected_river_id = RwSignal::new(None::<i64>);
     let editing = RwSignal::new(false);
@@ -335,6 +339,8 @@ pub fn MapPage() -> impl IntoView {
                     map_layer
                     show_waypoints
                     show_tracks
+                    show_river_lines
+                    show_all_river_lines
                 />
             </header>
             <div class="map-workspace">
@@ -347,6 +353,8 @@ pub fn MapPage() -> impl IntoView {
                         map_layer
                         show_waypoints
                         show_tracks
+                        show_river_lines
+                        show_all_river_lines
                         editing
                         draft_track
                         waypoint_editing
@@ -518,6 +526,8 @@ fn RiverControls(
     map_layer: RwSignal<MapLayer>,
     show_waypoints: RwSignal<bool>,
     show_tracks: RwSignal<bool>,
+    show_river_lines: RwSignal<bool>,
+    show_all_river_lines: RwSignal<bool>,
 ) -> impl IntoView {
     view! {
         <div class="map-controls">
@@ -551,6 +561,22 @@ fn RiverControls(
                 />
                 <span>"道程"</span>
             </label>
+            <label class="map-toggle">
+                <input
+                    type="checkbox"
+                    checked=move || show_river_lines.get()
+                    on:change=move |ev| show_river_lines.set(event_target_checked(&ev))
+                />
+                <span>"河川ライン"</span>
+            </label>
+            <label class="map-toggle">
+                <input
+                    type="checkbox"
+                    checked=move || show_all_river_lines.get()
+                    on:change=move |ev| show_all_river_lines.set(event_target_checked(&ev))
+                />
+                <span>"全河川"</span>
+            </label>
             <Suspense fallback=|| view! { <span class="river-count">"読み込み中..."</span> }>
                 {move || match map_data.get() {
                     Some(Ok(data)) => view! {
@@ -576,6 +602,8 @@ fn RiverMap(
     map_layer: RwSignal<MapLayer>,
     show_waypoints: RwSignal<bool>,
     show_tracks: RwSignal<bool>,
+    show_river_lines: RwSignal<bool>,
+    show_all_river_lines: RwSignal<bool>,
     editing: RwSignal<bool>,
     draft_track: RwSignal<Vec<Position>>,
     waypoint_editing: RwSignal<bool>,
@@ -629,6 +657,8 @@ fn RiverMap(
                                 />
                             }
                         }}
+                        <RiverLines show=show_river_lines editing=editing waypoint_editing=waypoint_editing/>
+                        <AllRiverLines show=show_all_river_lines editing=editing waypoint_editing=waypoint_editing/>
                         <MapOverlays
                             data=data
                             show_waypoints
@@ -762,4 +792,291 @@ fn MapOverlays(
         <div class="map-crosshair" aria-hidden="true"></div>
     }
     .into_any()
+}
+
+// One native L.geoJSON layer for all ways; per-way Leptos components would be thousands of nodes.
+#[component]
+fn RiverLines(
+    show: RwSignal<bool>,
+    editing: RwSignal<bool>,
+    waypoint_editing: RwSignal<bool>,
+) -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    {
+        let map_context = use_leaflet_context().expect("map context");
+        // ponytail: refetched whenever MapContainer remounts (after a post); lift to MapPage if that hurts.
+        let lines = LocalResource::new(load_river_lines);
+        Effect::new(move |_| {
+            let (Some(map), Some(Some(layer))) = (map_context.map(), lines.get()) else {
+                return;
+            };
+            if show.get() {
+                layer.add_to(&map);
+            } else {
+                layer.remove_from(&map);
+            }
+            set_river_lines_click_through(&layer, editing.get() || waypoint_editing.get());
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (show, editing, waypoint_editing);
+}
+
+#[cfg(feature = "hydrate")]
+const OSM_ATTRIBUTION: &str =
+    "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors";
+
+#[cfg(feature = "hydrate")]
+async fn load_river_lines() -> Option<leptos_leaflet::leaflet::GeoJson> {
+    use leptos::wasm_bindgen::{JsValue, closure::Closure};
+
+    let layer = fetch_geo_json(
+        "/river-lines.geojson",
+        r##"{"color": "#2563eb", "weight": 2, "opacity": 0.6}"##,
+        None,
+    )
+    .await?;
+    let popup = Closure::<dyn Fn(JsValue) -> JsValue>::new(|feature_layer: JsValue| {
+        let name = ["feature", "properties", "name"]
+            .into_iter()
+            .try_fold(feature_layer, |value, key| {
+                js_sys::Reflect::get(&value, &key.into()).ok()
+            })
+            .and_then(|name| name.as_string())
+            .unwrap_or_default();
+        let content = document().create_element("strong").expect("strong element");
+        content.set_text_content(Some(&name));
+        content.into()
+    });
+    layer.bind_popup_with_options(&popup.into_js_value(), &JsValue::UNDEFINED);
+    Some(layer)
+}
+
+// Every OSM river way, fetched for the current viewport and swapped in after each move.
+#[component]
+fn AllRiverLines(
+    show: RwSignal<bool>,
+    editing: RwSignal<bool>,
+    waypoint_editing: RwSignal<bool>,
+) -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    {
+        use leptos_leaflet::leaflet::{GeoJson, Map};
+
+        let map_context = use_leaflet_context().expect("map context");
+        let layer = StoredValue::new_local(None::<GeoJson>);
+        // Bumped per request so a slow response never replaces a newer one.
+        let request = StoredValue::new(0_u64);
+        let debounce = StoredValue::new(None::<TimeoutHandle>);
+        let clear = move || {
+            request.update_value(|id| *id += 1);
+            if let Some(old) = layer.try_update_value(Option::take).flatten() {
+                old.remove();
+            }
+        };
+        let refresh = move |map: Map| {
+            // Below zoom 7 the server answers empty; don't spend API quota on it.
+            if map.get_zoom() < 7.0 {
+                clear();
+                return;
+            }
+            // The timer can outlive this component when MapContainer is rebuilt.
+            let Some(id) = request.try_update_value(|id| {
+                *id += 1;
+                *id
+            }) else {
+                return;
+            };
+            leptos::task::spawn_local(async move {
+                let lines = load_all_river_lines(&map).await;
+                if request.try_get_value() != Some(id) {
+                    return;
+                }
+                // A failed refresh keeps the previous layer instead of erasing it.
+                if let Some(lines) = lines {
+                    if let Some(old) = layer.try_update_value(Option::take).flatten() {
+                        old.remove();
+                    }
+                    lines.add_to(&map);
+                    set_river_lines_click_through(
+                        &lines,
+                        editing.get_untracked() || waypoint_editing.get_untracked(),
+                    );
+                    layer.set_value(Some(lines));
+                }
+            });
+        };
+        Effect::new(move |_| {
+            let Some(map) = map_context.map() else {
+                return;
+            };
+            if show.get() {
+                refresh(map);
+            } else {
+                clear();
+            }
+        });
+        Effect::new(move |_| {
+            let click_through = editing.get() || waypoint_editing.get();
+            if let Some(current) = layer.try_get_value().flatten() {
+                set_river_lines_click_through(&current, click_through);
+            }
+        });
+        Effect::new(move |_| {
+            let Some(map) = map_context.map() else {
+                return;
+            };
+            let target = map.clone();
+            map.on_move_end(Box::new(move |_| {
+                if let Some(pending) = debounce.try_get_value().flatten() {
+                    pending.clear();
+                }
+                let target = target.clone();
+                let handle = set_timeout_with_handle(
+                    // Checked when the timer fires so toggling off mid-debounce sticks.
+                    move || {
+                        if show.try_get_untracked() == Some(true) {
+                            refresh(target);
+                        }
+                    },
+                    std::time::Duration::from_millis(300),
+                );
+                debounce.try_set_value(handle.ok());
+            }));
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (show, editing, waypoint_editing);
+}
+
+#[cfg(feature = "hydrate")]
+async fn load_all_river_lines(
+    map: &leptos_leaflet::leaflet::Map,
+) -> Option<leptos_leaflet::leaflet::GeoJson> {
+    use leptos::wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+    let bounds = map.get_bounds();
+    let (south_west, north_east) = (bounds.get_south_west(), bounds.get_north_east());
+    let resp = list_river_lines_in_bbox(
+        south_west.lng(),
+        south_west.lat(),
+        north_east.lng(),
+        north_east.lat(),
+        map.get_zoom(),
+    )
+    .await
+    .ok()?;
+    let data = js_sys::JSON::parse(&resp.geo_json).ok()?;
+    // Unnamed ways get no popup at all rather than an empty one.
+    let popup = Closure::<dyn Fn(JsValue, JsValue)>::new(|feature: JsValue, way: JsValue| {
+        let Some(name) = js_sys::Reflect::get(&feature, &"properties".into())
+            .and_then(|properties| js_sys::Reflect::get(&properties, &"name".into()))
+            .ok()
+            .and_then(|name| name.as_string())
+        else {
+            return;
+        };
+        let content = document().create_element("strong").expect("strong element");
+        content.set_text_content(Some(&name));
+        way.unchecked_into::<leptos_leaflet::leaflet::Layer>()
+            .bind_popup_with_options(&content.into(), &JsValue::UNDEFINED);
+    });
+    geo_json_layer(
+        &data,
+        r##"{"color": "#0e7490", "weight": 1.5, "opacity": 0.5}"##,
+        Some(popup.into_js_value()),
+    )
+}
+
+#[cfg(feature = "hydrate")]
+async fn fetch_geo_json(
+    url: &str,
+    style: &str,
+    on_each_feature: Option<leptos::wasm_bindgen::JsValue>,
+) -> Option<leptos_leaflet::leaflet::GeoJson> {
+    use leptos::__reexports::wasm_bindgen_futures::JsFuture;
+    use leptos::wasm_bindgen::JsCast;
+
+    let response: leptos::web_sys::Response = JsFuture::from(window().fetch_with_str(url))
+        .await
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let data = JsFuture::from(response.json().ok()?).await.ok()?;
+    geo_json_layer(&data, style, on_each_feature)
+}
+
+/// While editing, river lines must not swallow map clicks: their popups would
+/// open instead of recording a track/waypoint position. Making the rendered
+/// paths click-through lets the click reach the map; interactivity returns
+/// when editing ends.
+#[cfg(feature = "hydrate")]
+fn set_river_lines_click_through(layer: &leptos_leaflet::leaflet::GeoJson, click_through: bool) {
+    use leptos::wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+    let value: JsValue = (if click_through { "none" } else { "" }).into();
+    let callback = Closure::<dyn Fn(JsValue)>::new(move |child: JsValue| {
+        let Ok(get_element) = js_sys::Reflect::get(&child, &"getElement".into()) else {
+            return;
+        };
+        let Ok(get_element) = get_element.dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        let Ok(element) = get_element.call0(&child) else {
+            return;
+        };
+        if element.is_undefined() || element.is_null() {
+            return;
+        }
+        let Ok(style) = js_sys::Reflect::get(&element, &"style".into()) else {
+            return;
+        };
+        let Ok(set_property) = js_sys::Reflect::get(&style, &"setProperty".into()) else {
+            return;
+        };
+        let Ok(set_property) = set_property.dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        let _ = set_property.call2(&style, &"pointer-events".into(), &value);
+    });
+    let layer_js: &JsValue = layer.as_ref();
+    let Ok(each_layer) = js_sys::Reflect::get(layer_js, &"eachLayer".into()) else {
+        return;
+    };
+    let Ok(each_layer) = each_layer.dyn_into::<js_sys::Function>() else {
+        return;
+    };
+    let callback_js: &JsValue = callback.as_ref();
+    let _ = each_layer.call1(layer_js, callback_js);
+}
+
+#[cfg(feature = "hydrate")]
+fn geo_json_layer(
+    data: &leptos::wasm_bindgen::JsValue,
+    style: &str,
+    on_each_feature: Option<leptos::wasm_bindgen::JsValue>,
+) -> Option<leptos_leaflet::leaflet::GeoJson> {
+    use leptos::wasm_bindgen::JsCast;
+
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(&options, &"style".into(), &js_sys::JSON::parse(style).ok()?).ok()?;
+    js_sys::Reflect::set(&options, &"attribution".into(), &OSM_ATTRIBUTION.into()).ok()?;
+    if let Some(on_each_feature) = on_each_feature {
+        js_sys::Reflect::set(&options, &"onEachFeature".into(), &on_each_feature).ok()?;
+    }
+    // leaflet 0.5 exports the GeoJson type but not the L.geoJSON factory.
+    let leaflet = js_sys::Reflect::get(&js_sys::global(), &"L".into()).ok()?;
+    let geo_json: js_sys::Function = js_sys::Reflect::get(&leaflet, &"geoJSON".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    Some(
+        geo_json
+            .call2(&leaflet, data, &options)
+            .ok()?
+            .unchecked_into(),
+    )
 }

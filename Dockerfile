@@ -75,6 +75,7 @@ RUN \
 COPY --from=litestream /usr/local/bin/litestream /app/litestream
 COPY db/litestream.yml /app/litestream.yml
 COPY cli/run.bash /app/run.bash
+COPY data/all_rivers.db /app/all_rivers.db
 COPY --from=builder /out/server /app/server
 COPY --from=builder /out/site /app/target/site
 

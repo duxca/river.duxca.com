@@ -8,6 +8,7 @@ anyhow = "1"
 db = { path = "../db" }
 log = "0.4.22"
 model = { path = "../model" }
+serde_json = "1"
 sqlx = { version = "0.9", features = ["sqlite"] }
 tracing = "0.1"
 
