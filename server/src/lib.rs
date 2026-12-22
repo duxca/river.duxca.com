@@ -141,9 +141,12 @@ pub async fn create_app(
         ),
     );
 
+    // tower_governor's per_* is the interval after which ONE quota element is
+    // replenished: per_second(20) would allow one request every 20 seconds.
+    // 20 requests/second is per_millisecond(50).
     let governor_conf = tower_governor::governor::GovernorConfigBuilder::default()
         .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
-        .per_second(20)
+        .per_millisecond(50)
         .burst_size(40)
         .finish()
         .expect("valid api rate limit config");
