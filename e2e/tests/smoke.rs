@@ -51,6 +51,16 @@ async fn wait_for_body_text(client: &Client, text: &str) -> Result<String> {
     );
 }
 
+async fn wait_for_body_state(client: &Client, text: &str, present: bool) -> Result<bool> {
+    for _ in 0..16 {
+        if body_text(client).await.unwrap_or_default().contains(text) == present {
+            return Ok(true);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Ok(false)
+}
+
 async fn login_with_fake_github(client: &Client, server_url: &str) -> Result<()> {
     client.goto(&format!("{server_url}/login")).await?;
     client
@@ -392,7 +402,10 @@ async fn stash_popup_path(client: &Client, stroke: &str) -> Result<String> {
 /// Clicks a fresh on-screen point of the path remembered by stash_popup_path;
 /// the point is recomputed from the element, so map pans in between do not
 /// matter. Returns false when the element is gone (its layer was replaced).
-async fn click_stashed_path(client: &Client) -> Result<bool> {
+/// With require_path_target, only points where the hit target is the path
+/// itself are clicked (for clicks outside editing mode, where the path is
+/// interactive); editing-mode clicks go through the path to the map instead.
+async fn click_stashed_path(client: &Client, require_path_target: bool) -> Result<bool> {
     let clicked = client
         .execute(
             r#"const path = window.__riverProofPath;
@@ -409,6 +422,7 @@ async fn click_stashed_path(client: &Client) -> Result<bool> {
                    if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) continue;
                    const target = document.elementFromPoint(x, y);
                    if (!target) continue;
+                   if (arguments[0] && target !== path) continue;
                    const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
                    target.dispatchEvent(new MouseEvent('mousedown', init));
                    target.dispatchEvent(new MouseEvent('mouseup', init));
@@ -416,7 +430,7 @@ async fn click_stashed_path(client: &Client) -> Result<bool> {
                    return true;
                }
                return false;"#,
-            vec![],
+            vec![require_path_target.into()],
         )
         .await?;
     Ok(clicked.as_bool().unwrap_or(false))
@@ -493,7 +507,7 @@ async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
     wait_for_body_text(&client, "編集モード").await?;
 
     assert!(
-        click_stashed_path(&client).await?,
+        click_stashed_path(&client, false).await?,
         "the proven river path is gone"
     );
     assert_eq!(
@@ -527,7 +541,7 @@ async fn waypoint_click_on_river_line_and_popup_restoration() -> Result<()> {
     wait_for_body_text(&client, "地点指定モード").await?;
 
     assert!(
-        click_stashed_path(&client).await?,
+        click_stashed_path(&client, false).await?,
         "the proven river path is gone"
     );
     assert_eq!(
@@ -551,7 +565,7 @@ async fn waypoint_click_on_river_line_and_popup_restoration() -> Result<()> {
             restored = true;
             break;
         }
-        click_stashed_path(&client).await?;
+        click_stashed_path(&client, true).await?;
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     assert!(
@@ -585,34 +599,46 @@ async fn editing_click_on_all_river_line_adds_draft_point() -> Result<()> {
         .click()
         .await?;
     wait_for_river_lines(&client, "#0e7490", true).await?;
-    let name = stash_popup_path(&client, "#0e7490").await?;
-    assert!(!name.is_empty(), "no all-rivers path with a popup found");
-    close_proof_popup(&client).await?;
 
-    client
-        .find(Locator::XPath("//button[normalize-space()='経路編集']"))
-        .await?
-        .click()
-        .await?;
-    wait_for_body_text(&client, "編集モード").await?;
-
-    if !click_stashed_path(&client).await? {
-        // The proof popup's auto-pan refreshed the layer and replaced the
-        // element; prove a fresh path on the current layer and click that.
+    // The proof popup's auto-pan can make the layer refresh and replace the
+    // proven element at any moment, so the whole sequence (prove a path
+    // outside editing mode, enter editing, click it) is retried as a unit.
+    // Re-proving must happen outside editing mode: a layer loaded while
+    // editing is active is click-through, so its paths open no popup.
+    let mut point_added = false;
+    for _ in 0..3 {
         let name = stash_popup_path(&client, "#0e7490").await?;
         assert!(!name.is_empty(), "no all-rivers path with a popup found");
         close_proof_popup(&client).await?;
-        assert!(
-            click_stashed_path(&client).await?,
-            "the proven river path is gone"
-        );
+
+        client
+            .find(Locator::XPath("//button[normalize-space()='経路編集']"))
+            .await?
+            .click()
+            .await?;
+        wait_for_body_text(&client, "編集モード").await?;
+
+        if click_stashed_path(&client, false).await? {
+            assert_eq!(
+                popup_count(&client).await?,
+                0,
+                "a popup opened instead of adding a point"
+            );
+            if wait_for_body_state(&client, "1 点", true).await? {
+                point_added = true;
+                break;
+            }
+        }
+        // The element raced the layer replacement; leave editing mode and
+        // prove a fresh path on the current layer.
+        client
+            .find(Locator::XPath("//button[normalize-space()='クリア']"))
+            .await?
+            .click()
+            .await?;
+        wait_for_body_state(&client, "編集モード", false).await?;
     }
-    wait_for_body_text(&client, "1 点").await?;
-    assert_eq!(
-        popup_count(&client).await?,
-        0,
-        "a popup opened instead of adding a point"
-    );
+    assert!(point_added, "no attempt managed to add a draft point");
 
     client.close().await?;
     Ok(())
