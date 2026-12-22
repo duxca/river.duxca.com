@@ -48,6 +48,8 @@ pub async fn seed_from_file(
 /// `(name, LineString coordinates as JSON text)` for the ways shown at `zoom` whose bbox meets
 /// the given one: none below z7, major class-1 rivers (system >= 30 km) below z9, class 1/2
 /// below z11 (all simplified), then every way in full detail.
+/// Capped at 5,000 ways, longest river systems first, so a huge bbox cannot produce an
+/// unbounded response (H-1).
 pub async fn list_in_bbox(
     pool: &sqlx::SqlitePool,
     west: f64,
@@ -63,7 +65,8 @@ pub async fn list_in_bbox(
         "SELECT w.name, CASE WHEN ?5 >= 11 THEN w.geom_hi ELSE w.geom_lo END
         FROM river_line_ways_rtree r JOIN river_line_ways w ON w.id = r.id
         WHERE r.max_lon >= ?1 AND r.min_lat <= ?4 AND r.min_lon <= ?3 AND r.max_lat >= ?2
-            AND (?5 >= 11 OR (?5 >= 9 AND w.cls IN (1, 2)) OR (w.cls = 1 AND w.sys_len >= 30))",
+            AND (?5 >= 11 OR (?5 >= 9 AND w.cls IN (1, 2)) OR (w.cls = 1 AND w.sys_len >= 30))
+        ORDER BY w.sys_len DESC LIMIT 5000",
     )
     .bind(west)
     .bind(south)
