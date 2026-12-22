@@ -341,6 +341,75 @@ async fn river_lines_render_and_toggle_after_login() -> Result<()> {
 }
 
 #[tokio::test]
+async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
+    let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
+    let client = new_client().await?;
+
+    login_with_fake_github(&client, &server_url).await?;
+    client.goto(&format!("{server_url}/app")).await?;
+    wait_for_river_lines(&client, "#2563eb", true).await?;
+
+    client
+        .find(Locator::XPath("//button[normalize-space()='経路編集']"))
+        .await?
+        .click()
+        .await?;
+    wait_for_body_text(&client, "編集モード").await?;
+
+    // Click exactly on a rendered river path. elementFromPoint applies the same
+    // hit testing as a real click: during editing the paths are click-through,
+    // so the click lands on the map; without that, it lands on the path and a
+    // popup swallows it instead of adding a draft point.
+    let clicked = client
+        .execute(
+            r##"const container = document.querySelector('.leaflet-container');
+                const bounds = container.getBoundingClientRect();
+                for (const path of document.querySelectorAll('.leaflet-container path[stroke="#2563eb"]')) {
+                    const ctm = path.getScreenCTM();
+                    if (!ctm) continue;
+                    const total = path.getTotalLength();
+                    for (let i = 0; i <= 40; i++) {
+                        const pt = path.getPointAtLength((total * i) / 40);
+                        const x = ctm.a * pt.x + ctm.c * pt.y + ctm.e;
+                        const y = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
+                        if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) continue;
+                        const target = document.elementFromPoint(x, y);
+                        if (!target) continue;
+                        const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+                        target.dispatchEvent(new MouseEvent('mousedown', init));
+                        target.dispatchEvent(new MouseEvent('mouseup', init));
+                        target.dispatchEvent(new MouseEvent('click', init));
+                        return true;
+                    }
+                }
+                return false;"##,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        clicked.as_bool(),
+        Some(true),
+        "no visible river path to click"
+    );
+
+    wait_for_body_text(&client, "1 点").await?;
+    let popups = client
+        .execute(
+            "return document.querySelectorAll('.leaflet-popup').length",
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        popups.as_u64(),
+        Some(0),
+        "a popup opened instead of adding a point"
+    );
+
+    client.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn all_river_lines_render_and_toggle_after_login() -> Result<()> {
     let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
     let client = new_client().await?;

@@ -657,8 +657,8 @@ fn RiverMap(
                                 />
                             }
                         }}
-                        <RiverLines show=show_river_lines/>
-                        <AllRiverLines show=show_all_river_lines/>
+                        <RiverLines show=show_river_lines editing=editing waypoint_editing=waypoint_editing/>
+                        <AllRiverLines show=show_all_river_lines editing=editing waypoint_editing=waypoint_editing/>
                         <MapOverlays
                             data=data
                             show_waypoints
@@ -796,7 +796,11 @@ fn MapOverlays(
 
 // One native L.geoJSON layer for all ways; per-way Leptos components would be thousands of nodes.
 #[component]
-fn RiverLines(show: RwSignal<bool>) -> impl IntoView {
+fn RiverLines(
+    show: RwSignal<bool>,
+    editing: RwSignal<bool>,
+    waypoint_editing: RwSignal<bool>,
+) -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
         let map_context = use_leaflet_context().expect("map context");
@@ -811,10 +815,11 @@ fn RiverLines(show: RwSignal<bool>) -> impl IntoView {
             } else {
                 layer.remove_from(&map);
             }
+            set_river_lines_click_through(&layer, editing.get() || waypoint_editing.get());
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = show;
+    let _ = (show, editing, waypoint_editing);
 }
 
 #[cfg(feature = "hydrate")]
@@ -849,7 +854,11 @@ async fn load_river_lines() -> Option<leptos_leaflet::leaflet::GeoJson> {
 
 // Every OSM river way, fetched for the current viewport and swapped in after each move.
 #[component]
-fn AllRiverLines(show: RwSignal<bool>) -> impl IntoView {
+fn AllRiverLines(
+    show: RwSignal<bool>,
+    editing: RwSignal<bool>,
+    waypoint_editing: RwSignal<bool>,
+) -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
         use leptos_leaflet::leaflet::{GeoJson, Map};
@@ -866,6 +875,11 @@ fn AllRiverLines(show: RwSignal<bool>) -> impl IntoView {
             }
         };
         let refresh = move |map: Map| {
+            // Below zoom 7 the server answers empty; don't spend API quota on it.
+            if map.get_zoom() < 7.0 {
+                clear();
+                return;
+            }
             // The timer can outlive this component when MapContainer is rebuilt.
             let Some(id) = request.try_update_value(|id| {
                 *id += 1;
@@ -878,11 +892,16 @@ fn AllRiverLines(show: RwSignal<bool>) -> impl IntoView {
                 if request.try_get_value() != Some(id) {
                     return;
                 }
-                if let Some(old) = layer.try_update_value(Option::take).flatten() {
-                    old.remove();
-                }
+                // A failed refresh keeps the previous layer instead of erasing it.
                 if let Some(lines) = lines {
+                    if let Some(old) = layer.try_update_value(Option::take).flatten() {
+                        old.remove();
+                    }
                     lines.add_to(&map);
+                    set_river_lines_click_through(
+                        &lines,
+                        editing.get_untracked() || waypoint_editing.get_untracked(),
+                    );
                     layer.set_value(Some(lines));
                 }
             });
@@ -895,6 +914,12 @@ fn AllRiverLines(show: RwSignal<bool>) -> impl IntoView {
                 refresh(map);
             } else {
                 clear();
+            }
+        });
+        Effect::new(move |_| {
+            let click_through = editing.get() || waypoint_editing.get();
+            if let Some(current) = layer.try_get_value().flatten() {
+                set_river_lines_click_through(&current, click_through);
             }
         });
         Effect::new(move |_| {
@@ -921,7 +946,7 @@ fn AllRiverLines(show: RwSignal<bool>) -> impl IntoView {
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = show;
+    let _ = (show, editing, waypoint_editing);
 }
 
 #[cfg(feature = "hydrate")]
@@ -982,6 +1007,50 @@ async fn fetch_geo_json(
     }
     let data = JsFuture::from(response.json().ok()?).await.ok()?;
     geo_json_layer(&data, style, on_each_feature)
+}
+
+/// While editing, river lines must not swallow map clicks: their popups would
+/// open instead of recording a track/waypoint position. Making the rendered
+/// paths click-through lets the click reach the map; interactivity returns
+/// when editing ends.
+#[cfg(feature = "hydrate")]
+fn set_river_lines_click_through(layer: &leptos_leaflet::leaflet::GeoJson, click_through: bool) {
+    use leptos::wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+    let value: JsValue = (if click_through { "none" } else { "" }).into();
+    let callback = Closure::<dyn Fn(JsValue)>::new(move |child: JsValue| {
+        let Ok(get_element) = js_sys::Reflect::get(&child, &"getElement".into()) else {
+            return;
+        };
+        let Ok(get_element) = get_element.dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        let Ok(element) = get_element.call0(&child) else {
+            return;
+        };
+        if element.is_undefined() || element.is_null() {
+            return;
+        }
+        let Ok(style) = js_sys::Reflect::get(&element, &"style".into()) else {
+            return;
+        };
+        let Ok(set_property) = js_sys::Reflect::get(&style, &"setProperty".into()) else {
+            return;
+        };
+        let Ok(set_property) = set_property.dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        let _ = set_property.call2(&style, &"pointer-events".into(), &value);
+    });
+    let layer_js: &JsValue = layer.as_ref();
+    let Ok(each_layer) = js_sys::Reflect::get(layer_js, &"eachLayer".into()) else {
+        return;
+    };
+    let Ok(each_layer) = each_layer.dyn_into::<js_sys::Function>() else {
+        return;
+    };
+    let callback_js: &JsValue = callback.as_ref();
+    let _ = each_layer.call1(layer_js, callback_js);
 }
 
 #[cfg(feature = "hydrate")]
