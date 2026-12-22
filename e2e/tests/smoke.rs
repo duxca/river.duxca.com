@@ -340,6 +340,51 @@ async fn river_lines_render_and_toggle_after_login() -> Result<()> {
     Ok(())
 }
 
+/// Clicks exactly on a rendered river path with the given stroke color.
+/// elementFromPoint applies the same hit testing as a real click: while the
+/// paths are click-through (editing), the click lands on the map; otherwise it
+/// lands on the path itself. Returns false when no path point is on screen.
+async fn click_on_river_path(client: &Client, stroke: &str) -> Result<bool> {
+    let clicked = client
+        .execute(
+            r#"const container = document.querySelector('.leaflet-container');
+               const bounds = container.getBoundingClientRect();
+               const paths = document.querySelectorAll('.leaflet-container path[stroke="' + arguments[0] + '"]');
+               for (const path of paths) {
+                   const ctm = path.getScreenCTM();
+                   if (!ctm) continue;
+                   const total = path.getTotalLength();
+                   for (let i = 0; i <= 40; i++) {
+                       const pt = path.getPointAtLength((total * i) / 40);
+                       const x = ctm.a * pt.x + ctm.c * pt.y + ctm.e;
+                       const y = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
+                       if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) continue;
+                       const target = document.elementFromPoint(x, y);
+                       if (!target) continue;
+                       const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+                       target.dispatchEvent(new MouseEvent('mousedown', init));
+                       target.dispatchEvent(new MouseEvent('mouseup', init));
+                       target.dispatchEvent(new MouseEvent('click', init));
+                       return true;
+                   }
+               }
+               return false;"#,
+            vec![stroke.into()],
+        )
+        .await?;
+    Ok(clicked.as_bool().unwrap_or(false))
+}
+
+async fn popup_count(client: &Client) -> Result<u64> {
+    let count = client
+        .execute(
+            "return document.querySelectorAll('.leaflet-popup').length",
+            vec![],
+        )
+        .await?;
+    Ok(count.as_u64().unwrap_or_default())
+}
+
 #[tokio::test]
 async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
     let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
@@ -356,52 +401,100 @@ async fn editing_click_on_river_line_adds_draft_point() -> Result<()> {
         .await?;
     wait_for_body_text(&client, "編集モード").await?;
 
-    // Click exactly on a rendered river path. elementFromPoint applies the same
-    // hit testing as a real click: during editing the paths are click-through,
-    // so the click lands on the map; without that, it lands on the path and a
-    // popup swallows it instead of adding a draft point.
-    let clicked = client
-        .execute(
-            r##"const container = document.querySelector('.leaflet-container');
-                const bounds = container.getBoundingClientRect();
-                for (const path of document.querySelectorAll('.leaflet-container path[stroke="#2563eb"]')) {
-                    const ctm = path.getScreenCTM();
-                    if (!ctm) continue;
-                    const total = path.getTotalLength();
-                    for (let i = 0; i <= 40; i++) {
-                        const pt = path.getPointAtLength((total * i) / 40);
-                        const x = ctm.a * pt.x + ctm.c * pt.y + ctm.e;
-                        const y = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
-                        if (x < bounds.left + 2 || x > bounds.right - 2 || y < bounds.top + 2 || y > bounds.bottom - 2) continue;
-                        const target = document.elementFromPoint(x, y);
-                        if (!target) continue;
-                        const init = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
-                        target.dispatchEvent(new MouseEvent('mousedown', init));
-                        target.dispatchEvent(new MouseEvent('mouseup', init));
-                        target.dispatchEvent(new MouseEvent('click', init));
-                        return true;
-                    }
-                }
-                return false;"##,
-            vec![],
-        )
-        .await?;
-    assert_eq!(
-        clicked.as_bool(),
-        Some(true),
-        "no visible river path to click"
-    );
+    let clicked = click_on_river_path(&client, "#2563eb").await?;
+    assert!(clicked, "no visible river path to click");
 
     wait_for_body_text(&client, "1 点").await?;
-    let popups = client
-        .execute(
-            "return document.querySelectorAll('.leaflet-popup').length",
-            vec![],
-        )
-        .await?;
     assert_eq!(
-        popups.as_u64(),
-        Some(0),
+        popup_count(&client).await?,
+        0,
+        "a popup opened instead of adding a point"
+    );
+
+    client.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn waypoint_click_on_river_line_and_popup_restoration() -> Result<()> {
+    let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
+    let client = new_client().await?;
+
+    login_with_fake_github(&client, &server_url).await?;
+    client.goto(&format!("{server_url}/app")).await?;
+    wait_for_river_lines(&client, "#2563eb", true).await?;
+
+    client
+        .find(Locator::XPath("//button[normalize-space()='地点指定']"))
+        .await?
+        .click()
+        .await?;
+    wait_for_body_text(&client, "地点指定モード").await?;
+
+    let clicked = click_on_river_path(&client, "#2563eb").await?;
+    assert!(clicked, "no visible river path to click");
+    wait_for_body_text(&client, "地点:").await?;
+    assert_eq!(
+        popup_count(&client).await?,
+        0,
+        "a popup opened instead of placing the waypoint"
+    );
+
+    // Leaving edit mode restores the popups on the same kind of click.
+    client
+        .find(Locator::XPath("//button[normalize-space()='クリア']"))
+        .await?
+        .click()
+        .await?;
+    let mut popup_opened = false;
+    for _ in 0..20 {
+        if popup_count(&client).await? > 0 {
+            popup_opened = true;
+            break;
+        }
+        click_on_river_path(&client, "#2563eb").await?;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(
+        popup_opened,
+        "river popup did not come back after editing ended"
+    );
+
+    client.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn editing_click_on_all_river_line_adds_draft_point() -> Result<()> {
+    let server_url = env_url("SERVER_URL", "http://127.0.0.1:18080");
+    let client = new_client().await?;
+
+    login_with_fake_github(&client, &server_url).await?;
+    client.goto(&format!("{server_url}/app")).await?;
+    client
+        .wait()
+        .for_element(Locator::Css(".leaflet-container"))
+        .await?;
+    client
+        .find(Locator::XPath("//label[span='全河川']/input"))
+        .await?
+        .click()
+        .await?;
+    wait_for_river_lines(&client, "#0e7490", true).await?;
+
+    client
+        .find(Locator::XPath("//button[normalize-space()='経路編集']"))
+        .await?
+        .click()
+        .await?;
+    wait_for_body_text(&client, "編集モード").await?;
+
+    let clicked = click_on_river_path(&client, "#0e7490").await?;
+    assert!(clicked, "no visible all-rivers path to click");
+    wait_for_body_text(&client, "1 点").await?;
+    assert_eq!(
+        popup_count(&client).await?,
+        0,
         "a popup opened instead of adding a point"
     );
 
