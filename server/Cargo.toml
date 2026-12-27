@@ -33,7 +33,7 @@ rustls = "0.23.40"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 service = { path = "../service" }
-shadow-rs = "2.0.0"
+shadow-rs = { version = "2.0.0", default-features = false, features = ["build"] }
 shared-api = { path = "../shared-api", features = ["ssr"] }
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "chrono", "json", "uuid", "migrate", "time"] }
 thiserror = "2.0.12"
@@ -56,4 +56,4 @@ hyper-util = { version = "0.1", features = ["client", "http1", "client-legacy"] 
 tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
-shadow-rs = "2.0.0"
+shadow-rs = { version = "2.0.0", default-features = false, features = ["build"] }
