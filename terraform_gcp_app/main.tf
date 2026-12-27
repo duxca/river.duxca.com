@@ -30,7 +30,7 @@ resource "google_cloud_run_service" "litestream_sandbox" {
         resources {
           limits = {
             cpu    = "1"
-            memory = "256Mi"
+            memory = "512Mi"
           }
         }
 
